@@ -1,7 +1,8 @@
 {
-  "rewrites": [{ "source": "/mcp", "destination": "/api/mcp" }],
+  "rewrites": [{ "source": "/mcp", "destination": "/api/mcp" }, { "source": "/form", "destination": "/api/form" }],
   "functions": {
     "api/mcp.js": { "maxDuration": 60, "includeFiles": "content.json" },
+    "api/form.js": { "maxDuration": 60 },
     "api/drawing.py": { "maxDuration": 60, "includeFiles": "lib/**" }
   }
 }
