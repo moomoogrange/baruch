@@ -3,6 +3,7 @@
 // 내용은 content.json(레포의 스킬·카드·틀)에서 읽고, 법령은 korean-law-mcp, 건축물대장은 archhub-mcp 공개 서버로 넘긴다.
 // 도면은 같은 배포의 파이썬 함수(api/drawing.py)가 그린다.
 const C = require('../content.json');
+const F = require('./form.js');
 const LAW = process.env.BARUCH_LAW_SERVER || 'https://mcp.gomdori.app/law';
 const ARCH = process.env.BARUCH_ARCH_SERVER || 'https://mcp.gomdori.app/archhub';
 const SITE = 'https://baruch-ebon.vercel.app';
@@ -195,6 +196,9 @@ const TOOLS = [
   { name: 'law_annex', title: '별표·서식 찾기',
     description: '법령의 별표와 별지 서식을 찾는다. no를 비우면 목록(20건까지), 번호를 주면 그 별표·서식의 내용. 신청서 서식 번호와 첨부서류를 확인할 때 쓴다.',
     inputSchema: S({ law: { type: 'string', description: '법령 이름 (보통 시행규칙)' }, no: { type: 'string', description: '별표·서식 번호 (선택)' } }, ['law']), annotations: { ...RO, openWorldHint: true } },
+  { name: 'form_download', title: '법정 서식 원본 받기',
+    description: '법령에 딸린 신청서·신고서(별지 서식)의 한글 파일 원본을 국가법령정보센터에서 바로 받는 주소를 준다. 법정 서식이 있는 신청이면 반드시 이것으로 원본을 주고, 그 파일에 적는다. no를 비우면 그 법령의 서식 목록(word로 좁힘), 번호를 주면 지금 시행 중인 서식의 내려받기 주소와 채우는 순서.',
+    inputSchema: S({ law: { type: 'string', description: '법령 이름 그대로 (예: 초지법 시행규칙)' }, no: { type: 'string', description: '서식 번호 (예: 7, 12의2)' }, word: { type: 'string', description: '목록에서 이름에 든 낱말 (예: 신고서)' } }, ['law']), annotations: { ...RO, openWorldHint: true } },
   { name: 'building_lookup', title: '건축물대장 조회',
     description: '주소(시·군·구 법정동 번지)로 건축물대장과 건축 인허가 기록을 읽는다(국토교통부 건축HUB). 건물이 걸린 신청(건축신고, 용도변경, 가설건축물, 영업신고 전 건물 용도 확인)에서 건물의 용도·구조·면적·사용승인일을 서류에 적기 전에 부른다. what: profile(종합카드 — 용도지역, 주용도, 구조, 면적, 사용승인일, 정화조) · history(허가·착공·사용승인·철거 연혁) · floors(층별 용도와 면적) · temp(가설건축물과 존치기간 만료일). address에는 지번 주소만 넣고 사람 이름·상호는 넣지 않는다. 도로명주소로는 찾지 못한다.',
     inputSchema: S({ address: { type: 'string', description: '시·군·구 법정동 번지 (예: 광진구 자양동 2-2). 개인정보 금지.' }, what: { type: 'string', enum: ['profile', 'history', 'floors', 'temp'], description: '무엇을 볼지. 비우면 profile.' } }, ['address']), annotations: { ...RO, openWorldHint: true } },
@@ -268,6 +272,18 @@ async function callTool(name, a, base) {
       if (a.no) args.annexNo = String(a.no);
       return lawCall('get_annexes', args);
     }
+    case 'form_download': {
+      if (!a.no) {
+        const c = await F.catalog(a.law);
+        const rows = c.rows.filter((r) => r.kind === '서식' && (!a.word || squash(r.name).includes(squash(a.word))));
+        return `${c.title}\n${rows.map((r) => `- no ${F.shortNo(r)} · ${F.label(r)} ${r.name}`).join('\n') || '맞는 서식이 없습니다. word를 비우고 다시 보십시오.'}\n\n어느 서식인지 조문이나 카드로 정한 뒤 no를 넣어 다시 부른다.`;
+      }
+      const f = await F.find(a.law, a.no);
+      if (!f.hwp && !f.pdf) return `${F.label(f.row)}은 받을 파일이 없습니다. ${F.pageUrl(f.law, f.row.kind + F.shortNo(f.row).replace('별표', ''))}`;
+      const link = `${SITE}/form?${new URLSearchParams({ law: f.law, no: F.shortNo(f.row) })}`;
+      const ef = f.row.ef.replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3');
+      return `${f.title}\n${F.label(f.row)} ${f.row.name} · 서식 시행일 ${ef}\n\n${f.hwp ? '한글 파일' : '파일(PDF만 있음)'} 바로 받기: ${link}\n${f.hwp && f.pdf ? `PDF로 받기: ${link}&type=pdf\n` : ''}\n${FILL}`;
+    }
     case 'building_lookup':
       return buildingLookup(a.address, a.what);
     case 'drawing_example': {
@@ -298,10 +314,19 @@ async function callTool(name, a, base) {
   }
 }
 
+const FILL = `## 받은 서식을 채우는 순서
+1. 위 주소를 신청인에게 누를 수 있는 링크로 준다. 명령을 실행할 수 있으면 직접 내려받아 작업 폴더에 둔다.
+2. 한글 파일을 고치는 도구가 있으면(열린 한글 문서의 \`read_table\`·\`fill_cells\`·\`check_boxes\`, 이음오피스의 \`hwp_read\`·\`hwp_apply\`) **그 서식 파일에 직접 적는다.** 파일로 다룰 때는 원본을 두고 사본에 쓴다.
+   - 먼저 표를 읽어 칸 번호를 확인한다. 칸 이름과 적을 자리가 한 칸에 같이 있으면 칸 이름을 지우지 않고 그 뒤나 아래에 적는다.
+   - 확인된 사실만 적고 모르는 칸은 비워 둔 뒤 무엇이 비었는지 말한다. 주민등록번호, 서명·날인, 접수번호처럼 관청이 적는 칸은 비워 둔다.
+   - 적은 뒤 다시 읽어 칸 수와 칸 이름이 그대로인지, 쪽이 늘지 않았는지 본다.
+3. 지금 열린 문서가 그 서식이 아니면 칸마다 적을 내용을 표로 정리해 주고 이렇게 알린다: "받은 파일을 이음오피스로 여시고, 그 문서의 AI 창에 이 표를 붙여 넣고 '바룩으로 이 서식을 채워 줘'라고 하시면 칸에 적어 드립니다."
+4. 서식을 비슷하게 새로 그리지 않는다. 서식 뒤쪽의 첨부서류·수수료·처리기간을 할 일 목록에 옮긴다.`;
+
 const PROMPTS = [
   { name: 'baruch', title: '바룩으로 서류 일 시작하기', description: '사정을 말하면 걸리는 신청, 기한, 낼 서류를 정리하고 초안을 쓴다.', arguments: [{ name: 'situation', description: '무슨 일인지 (예: 대표이사가 이사를 했어요)', required: false }] },
 ];
-const INSTRUCTIONS = '바룩 — 행정사·법무사에게 맡기던 서류 일을 본인이 직접 하도록 돕는다. 관청·법원·등기소에 내는 신청(등기, 인허가·변경신고, 처분 불복, 지급명령·소장, 가압류·공탁, 상속포기·개명, 개인회생, 법인·단체 설립)이 나오면 먼저 baruch_start를 부르고 받은 규칙을 따른다. 기한·금액·요건은 law_article로 현행 조문을 읽은 뒤에만 말한다. 건물의 용도·면적은 building_lookup으로 대장 기록을 읽은 뒤에 적고, 배치도·평면도는 신청인에게 받은 치수로 drawing_make로 그린다. 도구 인자에는 개인정보를 넣지 않는다. 법률 자문이 아니며 결과를 보장하지 않는다.';
+const INSTRUCTIONS = '바룩 — 행정사·법무사에게 맡기던 서류 일을 본인이 직접 하도록 돕는다. 관청·법원·등기소에 내는 신청(등기, 인허가·변경신고, 처분 불복, 지급명령·소장, 가압류·공탁, 상속포기·개명, 개인회생, 법인·단체 설립)이 나오면 먼저 baruch_start를 부르고 받은 규칙을 따른다. 법정 서식은 form_download로 원본 한글 파일을 받아 거기에 적는다. 기한·금액·요건은 law_article로 현행 조문을 읽은 뒤에만 말한다. 건물의 용도·면적은 building_lookup으로 대장 기록을 읽은 뒤에 적고, 배치도·평면도는 신청인에게 받은 치수로 drawing_make로 그린다. 도구 인자에는 개인정보를 넣지 않는다. 법률 자문이 아니며 결과를 보장하지 않는다.';
 
 async function handle(msg, base) {
   const { id, method, params } = msg;
